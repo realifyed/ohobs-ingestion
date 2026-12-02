@@ -249,6 +249,7 @@ class Engine:
                 return None
             except (OSError, ValueError) as exc:
                 result = {"status": "failed", "exit_code": 1, "message": str(exc)}
+            result.update(self.pipeline.metadata)
             result["finished_at"] = utc_now()
             receipt = {**run, **result}
             try:

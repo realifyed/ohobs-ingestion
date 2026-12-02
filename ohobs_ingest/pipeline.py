@@ -58,14 +58,42 @@ def error_detail(path: Path, fallback: str) -> str:
     return str(detail or tail or fallback)
 
 
+def calibration_validation(frame: dict, choices: dict) -> str:
+    quality = (frame.get("outcome") or {}).get("quality_measurements", {})
+    return (
+        quality.get("calibration_validation")
+        or choices.get(frame["path"], {}).get("calibration_validation")
+        or ""
+    )
+
+
 class Pipeline:
     def __init__(self, settings: Settings):
         self.settings = settings
         self.command = command_for(settings)
         self.profile = settings.pipeline_config
         self.profile_digest = self.digest()
-        validation = subprocess.run(
-            self.args("config", "validate"),
+        validated = self.inspect(self.args("config", "validate"), f"configuration {self.profile}")
+        try:
+            self.work_dir = Path(validated["work_dir"]).resolve()
+            calibration = validated.get("calibration_dir")
+            self.calibration_dir = Path(calibration).resolve() if calibration else None
+        except (ValueError, KeyError, TypeError) as exc:
+            raise ValueError("OSP did not return a valid resolved configuration.") from exc
+        self.check_source(settings.inbox)
+        version = self.inspect([*self.command, "version"], "version check").get("version")
+        if not isinstance(version, str) or not version:
+            raise ValueError("OSP did not report its version.")
+        self.metadata = {
+            "osp_version": version,
+            "calibration_strategy": validated.get("calibration", {}).get("flat_strategy") or "matched",
+            "astrometry_backend": validated.get("astrometry", {}).get("backend"),
+        }
+        self.check_profile()
+
+    def inspect(self, argv: list[str], operation: str) -> dict:
+        response = subprocess.run(
+            argv,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -74,22 +102,21 @@ class Pipeline:
             check=False,
             **self.process_options(),
         )
-        if validation.returncode:
-            detail = validation.stderr.strip() or validation.stdout.strip()
-            try:
-                detail = json.loads(detail).get("reason", detail)
-            except (ValueError, AttributeError):
-                pass
-            raise ValueError(f"OSP rejected {self.profile}: {detail or validation.returncode}")
+        raw = (
+            (response.stderr.strip() or response.stdout.strip())
+            if response.returncode
+            else response.stdout
+        )
         try:
-            validated = json.loads(validation.stdout)
-            self.work_dir = Path(validated["work_dir"]).resolve()
-            calibration = validated.get("calibration_dir")
-            self.calibration_dir = Path(calibration).resolve() if calibration else None
-        except (ValueError, KeyError, AttributeError, TypeError) as exc:
-            raise ValueError("OSP did not return a valid resolved configuration.") from exc
-        self.check_source(settings.inbox)
-        self.check_profile()
+            document = json.loads(raw)
+        except ValueError:
+            document = None
+        if response.returncode:
+            detail = document.get("reason") if isinstance(document, dict) else None
+            raise ValueError(f"OSP {operation} failed: {detail or raw.strip() or response.returncode}")
+        if isinstance(document, dict):
+            return document
+        raise ValueError(f"OSP returned invalid JSON for {operation}.")
 
     def digest(self) -> str:
         try:
@@ -172,33 +199,49 @@ class Pipeline:
             problems.append(f"OSP batch exited with {code}. See the exposure outcomes.")
         if not counts:
             problems.append("OSP found no science exposures to reduce.")
-        integrity = report.get("integrity", {})
-        if integrity.get("FAILED"):
-            problems.append(f"Product integrity failed for {integrity['FAILED']} exposure(s).")
-        if not report or not html.is_file() or (report_code and not (code or integrity.get("FAILED"))):
+        products = counts.get("COMPLETE", 0) + counts.get("PARTIAL", 0)
+        integrity = report.get("integrity")
+        if not isinstance(integrity, dict):
+            integrity = {}
+        verified_count, failed_count = integrity.get("VERIFIED"), integrity.get("FAILED")
+        if report and (
+            type(verified_count) is not int
+            or type(failed_count) is not int
+            or verified_count + failed_count != products
+        ):
+            problems.append("OSP integrity counts do not cover all published FITS.")
+        if failed_count:
+            problems.append(f"Product integrity failed for {failed_count} exposure(s).")
+        if not report or not html.is_file() or (report_code and not (code or failed_count)):
             problems.append(
                 error_detail(attempt / "report.stderr.log", "OSP could not verify or render the report.")
             )
-        products = counts.get("COMPLETE", 0) + counts.get("PARTIAL", 0)
+        choices = batch.get("calibration", {}).get("exposures", {})
+        unvalidated = sum(
+            frame["state"] in {"COMPLETE", "PARTIAL"}
+            and calibration_validation(frame, choices) == "UNVALIDATED"
+            for frame in batch.get("frames", [])
+        )
         status = "complete"
         if not products:
             status = "failed"
             if not problems:
                 problems.append("OSP published no calibrated FITS.")
-        elif problems or counts.get("PARTIAL"):
+        elif problems or counts.get("PARTIAL") or unvalidated:
             status = "partial"
+        message = " ".join(problems) or "Calibrated FITS published."
+        if unvalidated:
+            message += f" OSP flagged calibration as UNVALIDATED for {unvalidated} exposure(s)."
+        elif status == "partial" and not problems:
+            message += " Some exposures have an OSP PARTIAL outcome."
         return {
             "status": status,
             "exit_code": (code or report_code or 1) if problems else 0,
-            "message": " ".join(problems)
-            or (
-                "Calibrated FITS published. Some exposures have an OSP PARTIAL outcome."
-                if status == "partial"
-                else "Calibrated FITS published."
-            ),
+            "message": message,
             "counts": counts,
             "job_id": identifier,
             "products": products,
+            "calibration_unvalidated": unvalidated,
         }
 
 
@@ -225,12 +268,17 @@ def write_summary(output: Path, result: dict):
     batch = read_object(output / "batch.json")
     verified = read_object(output / "verified.json")
     frames = verified.get("frames", batch.get("frames", []))
+    choices = batch.get("calibration", {}).get("exposures", {})
+    validations = [calibration_validation(frame, choices) for frame in frames]
+    show_calibration = any(validations)
     rows = []
-    for frame in frames:
+    for frame, calibration in zip(frames, validations, strict=True):
         outcome = frame.get("outcome") or {}
         product = outcome.get("path")
-        integrity = frame.get("product_integrity", {}).get("status", "")
-        reason = outcome.get("reason") or outcome.get("error") or ""
+        integrity = frame.get("product_integrity", {})
+        reasons = [outcome.get("reason") or outcome.get("error"), integrity.get("reason")]
+        details = " · ".join(str(reason) for reason in reasons if reason)
+        calibration_cell = f"<td>{escape(calibration)}</td>" if show_calibration else ""
         references = (
             " · ".join(
                 link(Path(product).with_name(filename), label)
@@ -247,14 +295,17 @@ def write_summary(output: Path, result: dict):
         path = Path(frame["path"])
         rows.append(
             f'<tr><td title="{escape(str(path))}">{escape(path.name)}</td>'
-            f"<td>{escape(frame['state'])}</td><td>{escape(integrity)}</td>"
-            f"<td>{references}</td><td>{escape(str(reason))}</td></tr>"
+            f"<td>{escape(frame['state'])}</td>{calibration_cell}<td>{escape(integrity.get('status', ''))}</td>"
+            f"<td>{references}</td><td>{escape(details)}</td></tr>"
         )
     counts = " · ".join(f"{name} {count}" for name, count in sorted(result.get("counts", {}).items()))
+    calibration_heading = '<th scope="col">Calibration validation</th>' if show_calibration else ""
     table = (
         '<h2>Exposures</h2><div class="scroll"><table><thead><tr><th scope="col">File</th>'
-        '<th scope="col">OSP outcome</th><th scope="col">Integrity</th><th scope="col">Products</th>'
-        '<th scope="col">Details</th></tr></thead><tbody>' + "".join(rows) + "</tbody></table></div>"
+        '<th scope="col">OSP outcome</th>' + calibration_heading + '<th scope="col">Integrity</th>'
+        '<th scope="col">Products</th><th scope="col">Details</th></tr></thead><tbody>'
+        + "".join(rows)
+        + "</tbody></table></div>"
         if rows
         else ""
     )
@@ -277,7 +328,7 @@ def write_summary(output: Path, result: dict):
 <header><p>OHOBS Ingestion</p><h1>{name}</h1></header>
 <main><p><strong>{escape(result["status"].title())}</strong> {escape(counts)}</p>
 <p>{escape(result["message"])}</p><p class="source">{escape(result["source"])}</p>
-<p>Run {escape(result["id"])} · {escape(result["finished_at"])}</p>
+<p>Run {escape(result["id"])} · {escape(result["finished_at"])} · OSP {escape(result["osp_version"])}</p>
 <nav aria-label="Reports and logs">{"".join(report_links)}</nav>{table}</main></html>
 """,
     )

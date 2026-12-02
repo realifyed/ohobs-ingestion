@@ -294,6 +294,7 @@ class App:
             details = [
                 run["status"].title() + ("  ·  " + counts if counts else ""),
                 message,
+                f"OSP {run['osp_version']}" if run.get("osp_version") else "",
                 run["source"],
             ]
             self.detail_text.set("\n\n".join(detail for detail in details if detail))

@@ -71,6 +71,7 @@ def main(argv=None) -> int:
                 json_text(
                     {
                         **settings.options(),
+                        **pipeline.metadata,
                         "osp_command": pipeline.command,
                         "osp_work_dir": str(pipeline.work_dir),
                         "settings_file": str(settings.file),

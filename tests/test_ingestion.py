@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from ohobs_ingest.engine import Engine, Scanner, processor_lock
+from ohobs_ingest.pipeline import Pipeline, write_summary
 from ohobs_ingest.settings import Settings
 
 
@@ -28,6 +29,7 @@ class TestIngestion(unittest.TestCase):
         with patch("ohobs_ingest.engine.Pipeline") as pipeline:
             pipeline.return_value.profile = settings.pipeline_config
             pipeline.return_value.profile_digest = "test-profile"
+            pipeline.return_value.metadata = {"osp_version": "0.2.0.dev0"}
             pipeline.return_value.reduce.return_value = {
                 "status": "complete",
                 "products": 1,
@@ -64,6 +66,7 @@ class TestIngestion(unittest.TestCase):
         first = engine.drain_one(emit.append)
         self.assertEqual(first["status"], "complete")
         self.assertEqual(first["products"], 1)
+        self.assertEqual(first["osp_version"], "0.2.0.dev0")
         output = Path(first["output"])
         self.assertEqual(
             json.loads((output / "result.json").read_text(encoding="utf-8"))["id"], first["id"]
@@ -102,3 +105,47 @@ class TestIngestion(unittest.TestCase):
         self.assertEqual(result["status"], "superseded")
         engine.pipeline.reduce.assert_not_called()
         self.assertNotEqual(engine.submit(self.session)[0], identifier)
+
+    def test_reports_practical_calibration_and_incomplete_verification(self):
+        frame = {"path": str(self.frame), "state": "PARTIAL", "outcome": {}}
+        batch = {
+            "id": "test-job",
+            "counts": {"PARTIAL": 1},
+            "frames": [frame],
+            "calibration": {"exposures": {str(self.frame): {"calibration_validation": "UNVALIDATED"}}},
+        }
+        verification = {"integrity": {"VERIFIED": 1, "FAILED": 0}, "frames": [frame]}
+
+        def call(directory, name, *args):
+            document = batch if name == "batch" else verification
+            (directory / f"{name}.stdout.log").write_text(json.dumps(document), encoding="utf-8")
+            if name == "report":
+                args[-1].touch()
+            return 0
+
+        run = {
+            "id": "test-run",
+            "attempts": 1,
+            "name": self.session.name,
+            "source": str(self.session),
+            "osp_version": "0.2.0.dev0",
+            "finished_at": "2026-12-03T00:00:00+00:00",
+        }
+        with patch.object(Pipeline, "call", side_effect=call):
+            pipeline = object.__new__(Pipeline)
+            result = pipeline.reduce(run, self.root)
+            self.assertEqual(
+                (result["status"], result["exit_code"], result["calibration_unvalidated"]),
+                ("partial", 0, 1),
+            )
+            write_summary(self.root, {**run, **result})
+            summary = (self.root / "session.html").read_text(encoding="utf-8")
+            self.assertIn("Calibration validation", summary)
+            self.assertIn("UNVALIDATED", summary)
+            self.assertIn("0.2.0.dev0", summary)
+
+            verification["integrity"]["VERIFIED"] = 0
+            run["attempts"] += 1
+            failed = pipeline.reduce(run, self.root)
+            self.assertEqual(failed["exit_code"], 1)
+            self.assertIn("integrity counts do not cover", failed["message"])
