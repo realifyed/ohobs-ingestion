@@ -1,0 +1,9 @@
+{
+  "inbox": "inbox",
+  "results": "results",
+  "pipeline_config": "observatory.yaml",
+  "osp": "",
+  "readiness": "quiet",
+  "quiet_seconds": 60,
+  "poll_seconds": 5
+}

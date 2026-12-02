@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ohobs-ingestion"
+version = "0.1.0"
+description = "Desktop and unattended ingestion for the OHOBS Science Pipeline"
+readme = "README.md"
+requires-python = ">=3.11"
+
+[project.scripts]
+ohobs-ingest = "ohobs_ingest.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["ohobs_ingest*"]

@@ -1,0 +1,36 @@
+# Starting profile based on OSP's OHOBS-01 example. Commission it for your data.
+schema_version: 1
+node: OHOBS-01
+work_dir: results/_osp
+calibration_dir: calibration
+workers: 1
+memory_mib: 1024
+worker_timeout_s: 900
+detector:
+  manufacturer: QHYCCD
+  model: QHYminiCam8M
+  sensor: Sony IMX585
+  monochrome: true
+  readout: Full Resolution
+  full_shape: [2180, 3856]
+  pixel_um: 2.9
+  output_bits: 16
+  gain_e_per_adu: null
+  read_noise_e: null
+  saturation: null
+  linear_max: null
+calibration:
+  method: mean
+  min_frames: 5
+  temperature_tolerance_c: 0
+  detector_keys: [USBLIMIT, ROWORDER]
+quality:
+  profile: GENERAL_SCIENCE
+astrometry:
+  backend: astrometry_net
+  executable: solve-field
+  fallback_enabled: false
+  gaia:
+    enabled: false
+    allow_network: false
+overrides: {}

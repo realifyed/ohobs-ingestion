@@ -1,0 +1,44 @@
+# Python environments, caches, and build artifacts
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+*.egg-info/
+build/
+dist/
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+*.local.json
+*.local.yaml
+*.local.yml
+*.pem
+*.key
+
+# Observation data and pipeline output
+/inbox/
+/calibration/
+/results/
+/osp-work/
+*.[Ff][Ii][Tt]
+*.[Ff][Ii][Tt][Ss]
+*.[Ff][Tt][Ss]
+*.[Ff][Ii][Tt].[Gg][Zz]
+*.[Ff][Ii][Tt][Ss].[Gg][Zz]
+*.[Ff][Tt][Ss].[Gg][Zz]
+*.[Ff][Ii][Tt][Ss].[Ff][Zz]
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.log
+
+# Desktop metadata
+.DS_Store
+Thumbs.db
+desktop.ini
